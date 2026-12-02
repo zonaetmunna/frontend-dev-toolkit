@@ -1,169 +1,110 @@
-# Frontend Developer Toolkit 🧰
+# Frontend Developer Toolkit
 
-An all-in-one **MV3 browser extension** — **21 developer tools** in the browser **side panel**, plus a
-settings page, a keyboard shortcut, and right-click integration. Built with
-**Vite + React + TypeScript + Tailwind + CRXJS**.
+A Chrome / Edge extension (Manifest V3) that puts 21 frontend developer tools in the browser side panel, so you can inspect pages, check colours, edit storage and transform data without leaving the tab.
 
-> "Project 1" from the [reference guide](../readme.md), taken to a feature-complete **v1.0**. Every
-> architectural choice maps to a section in that guide (linked inline as "docs §N").
+<p>
+  <img src="Screenshot%202026-07-05%20014306.png" alt="Tool list in the side panel" width="260" />
+  <img src="Screenshot%202026-07-05%20014416.png" alt="CSS and Font Inspector showing computed styles of a picked element" width="260" />
+  <img src="Screenshot%202026-07-05%20014346.png" alt="JSON Formatter tool" width="260" />
+</p>
 
----
+## Features
 
-## Tools (21)
+**21 tools in 4 categories** (from [`src/sidepanel/registry.ts`](src/sidepanel/registry.ts)):
 
 | Category | Tools |
-|----------|-------|
-| **Inspect Page** | CSS & Font Inspector (click-to-pick) · CSS Variable Viewer · Flex/Grid Visualizer · Meta/SEO Inspector · Page Fonts · Screenshot |
-| **Colors** | Color Picker (EyeDropper) · Contrast Checker (WCAG) |
-| **Storage & Data** | Web Storage Viewer (read **+ edit/add/delete**) · IndexedDB Viewer (**browse records**) · Cookie Viewer (**+ delete**) · Clipboard History |
-| **Encode & Generate** | JSON Formatter · JWT Decoder · Base64 · Regex Tester · UUID · Hash (SHA-1/256/384/512) · Timestamp Converter · URL Inspector · Tailwind Helper |
+| --- | --- |
+| Inspect Page (6) | CSS & Font Inspector (click to pick an element) · CSS Variables · Flex / Grid Visualizer (page overlays) · Meta / SEO Inspector · Page Fonts · Screenshot (visible tab) |
+| Colors (2) | Color Picker (EyeDropper API) · Contrast Checker (WCAG) |
+| Storage & Data (4) | Web Storage Viewer (read, edit, add, delete `localStorage` / `sessionStorage`) · IndexedDB Viewer (browse records) · Cookie Viewer (view, delete) · Clipboard History |
+| Encode & Generate (9) | JSON Formatter · JWT Decoder · Base64 · Regex Tester · UUID Generator · Hash Generator (SHA-1/256/384/512) · Timestamp Converter · URL Inspector · Tailwind Helper |
 
-Everything is fully implemented — no stubs.
+Also included:
 
-## Power features
+- **Keyboard shortcut**: `Ctrl+Shift+K` (`Cmd+Shift+K` on macOS) opens the side panel.
+- **Right-click menu**: select text on any page and send it straight to the JSON, Base64, JWT, Hash or URL tool.
+- **Settings page**: theme (system / light / dark), clipboard capture on/off, history size, default tool, clear stored data.
+- **Search** across all tools from the panel home screen.
+- **Local only**: no backend, no analytics, no network calls with page data. See [PRIVACY.md](PRIVACY.md).
 
-- **⚙ Settings page** — theme (system/light/dark), clipboard capture on/off + history cap, default tool, clear-data. Opens from the panel's ⚙ button.
-- **⌨ Keyboard shortcut** — `Ctrl/Cmd+Shift+K` opens the side panel (rebind at `chrome://extensions/shortcuts`).
-- **🖱 Right-click integration** — select text on any page → **Frontend Dev Toolkit** context menu → routes the selection straight into JSON / Base64 / JWT / Hash / URL tools.
-- **🎨 Theming** — light/dark, follows OS or your override, applied to the panel and options page.
+## How it works
 
----
+```text
+┌──────────────────────────┐  chrome.tabs.sendMessage  ┌──────────────────────────┐
+│ Side panel (React)       │ ────────────────────────▶ │ Content script           │
+│ src/sidepanel/           │ ◀──────────────────────── │ src/content/index.ts     │
+│ 21 tools + registry      │   { ok, data | error }    │ DOM, storage, IndexedDB, │
+│ chrome.cookies,          │                           │ meta, fonts, CSS vars,   │
+│ tabs.captureVisibleTab   │                           │ element picker, overlays │
+└────────────┬─────────────┘                           └────────────┬─────────────┘
+             │ chrome.storage (settings, pending input)             │ CLIPBOARD_COPIED
+             ▼                                                      ▼
+┌──────────────────────────────────────────────────────────────────────────────────┐
+│ Background service worker  (src/background/index.ts)                             │
+│ opens the panel · context menus · keyboard command · saves clipboard history     │
+└──────────────────────────────────────────────────────────────────────────────────┘
+```
 
-## Quick start
+- The **side panel** has full extension APIs but cannot touch the page DOM.
+- The **content script** can read and change the page, but has almost no `chrome.*` access. It answers typed requests from the panel.
+- The **service worker** handles anything that must work while the panel is closed: context menus, the shortcut, and clipboard capture.
+
+## Tech stack
+
+| Area | Choice |
+| --- | --- |
+| Platform | Chrome / Edge extension, Manifest V3 (side panel API) |
+| UI | React 18, TypeScript, Tailwind CSS |
+| Build | Vite 5 + `@crxjs/vite-plugin` (manifest-driven entry points, HMR) |
+| Browser APIs | `chrome.sidePanel`, `tabs`, `scripting`, `cookies`, `storage`, `contextMenus`, `commands`, EyeDropper, Web Crypto (`crypto.subtle`) |
+| Runtime deps | `react`, `react-dom` only |
+
+## Key engineering decisions
+
+- **Typed message protocol.** All panel-to-page requests are one discriminated union in [`src/shared/messages.ts`](src/shared/messages.ts). The content script returns a `{ ok: true, data } | { ok: false, error }` envelope, and a small `askPage()` helper turns that into a promise with friendly errors (for example on `chrome://` pages where content scripts cannot run).
+- **Registry-driven UI.** Every tool is one component plus one row in `registry.ts`. The home grid, search, categories and the "default tool" setting all read from that array, so adding a tool is a two-file change.
+- **Right-click routing through `chrome.storage.session`.** The worker stores the selected text with the target tool id and a nonce, then opens the panel; the panel reads it and opens the right tool with the text pre-filled.
+- **Shared settings store.** Settings live in `chrome.storage.local` and every context (panel, options page, worker) subscribes to changes with `storage.onChanged`, so theme and clipboard options stay in sync.
+- **Manifest as typed code.** `src/manifest.ts` uses `defineManifest`, so CRXJS can resolve source entry paths and the version comes from `package.json`. Permissions are documented with the tool that needs each one; `<all_urls>` is broad and is noted in the code as something to narrow before a public release.
+
+## Project structure
+
+```text
+src/
+├── manifest.ts            # MV3 manifest (typed)
+├── background/index.ts    # service worker: panel, menus, shortcut, clipboard history
+├── content/index.ts       # page RPC handler, element picker, flex/grid overlays, copy capture
+├── shared/                # messages.ts (protocol), settings.ts, chrome.ts (askPage helper)
+├── sidepanel/
+│   ├── App.tsx, ui.tsx    # shell + shared UI kit
+│   ├── registry.ts        # the tool list
+│   └── tools/*.tsx        # one file per tool (21)
+└── options/               # settings page
+scripts/generate-icons.mjs # dependency-free PNG icon generator
+```
+
+More docs: [TESTING.md](TESTING.md) (manual test checklist for every tool), [DEPLOY.md](DEPLOY.md) (store packaging notes), [PRIVACY.md](PRIVACY.md).
+
+## Getting started
+
+Prerequisites: Node.js 18+ and Chrome or Edge.
 
 ```bash
 npm install
-npm run dev        # builds to dist/ and watches with HMR
+npm run dev         # dev build into dist/ with HMR
+npm run build       # type-check + production build into dist/
+npm run typecheck   # tsc --noEmit only
+npm run icons       # regenerate the PNG icons
 ```
 
-Load it in Chrome/Edge:
+Load the extension:
 
-1. Open `chrome://extensions` → enable **Developer mode**
-2. **Load unpacked** → select the **`dist/`** folder
-3. Click the toolbar icon (or press `Ctrl/Cmd+Shift+K`) → the **side panel** opens
+1. Open `chrome://extensions` (or `edge://extensions`) and turn on **Developer mode**.
+2. Click **Load unpacked** and select the `dist/` folder.
+3. Click the toolbar icon or press `Ctrl+Shift+K` to open the side panel.
 
-Production build (type-checks first):
-
-```bash
-npm run build      # → optimized dist/, ready to zip for the store
-```
-
-> **Reload after changes:** `npm run dev` HMR updates the panel/options automatically. If you change the
-> manifest, background worker, or content script, click ↻ on `chrome://extensions` **and reload the web
-> page** so the new content script injects.
+Page tools need a normal `http(s)` tab. After reloading the extension, reload the web page so the content script is injected again.
 
 ---
 
-## Architecture
-
-```text
-┌────────────────────────┐   chrome.tabs.sendMessage   ┌──────────────────────────┐
-│  SIDE PANEL (React)     │ ─────────────────────────▶ │  CONTENT SCRIPT           │
-│  src/sidepanel/         │ ◀───────────────────────── │  src/content/index.ts     │
-│  21 tools + registry    │   runtime events            │  - read/EDIT page storage │
-│  chrome.cookies /       │                             │  - IndexedDB records      │
-│  captureVisibleTab      │                             │  - meta, fonts, CSS vars  │
-│  + Options page (⚙)     │                             │  - element picker/overlays│
-└───────────┬─────────────┘                             │  - clipboard capture      │
-            │ context-menu routing (storage.session)    └───────────┬──────────────┘
-            ▼                                                        │ CLIPBOARD_COPIED
-┌────────────────────────┐                                          ▼
-│  BACKGROUND WORKER      │  context menus · keyboard command · opens the panel
-│  src/background/index.ts│  persists clipboard history (respects settings)
-└────────────────────────┘
-```
-
-Why the split? See [reference §1](../readme.md#1-fundamentals-and-the-mental-model): the side panel has UI +
-full APIs but can't read a page's DOM; the content script can read/write the DOM but has almost no
-`chrome.*`; they talk over messages. The worker does what must survive the panel being closed (context
-menus, the keyboard command, clipboard capture).
-
-### File map
-
-```text
-frontend-dev-toolkit/
-├── src/
-│   ├── manifest.ts              # MV3 manifest as typed code (docs §2)
-│   ├── background/index.ts      # worker: menus, command, clipboard (docs §3)
-│   ├── content/index.ts         # page RPC + picker + overlays + capture (docs §4)
-│   ├── shared/
-│   │   ├── messages.ts          # typed message protocol (docs §5)
-│   │   ├── settings.ts          # typed settings store + theme hook (docs §6)
-│   │   └── chrome.ts            # askPage() helper + guards
-│   ├── sidepanel/
-│   │   ├── App.tsx · main.tsx · styles.css · ui.tsx
-│   │   ├── registry.ts          # THE tool list — add tools here
-│   │   ├── tool.ts              # ToolProps (context-menu input)
-│   │   └── tools/*.tsx          # one file per tool (21)
-│   └── options/                 # ⚙ settings page (index.html, main.tsx, Options.tsx)
-├── scripts/generate-icons.mjs   # zero-dep PNG icon generator
-├── public/icons/                # generated 16/48/128 icons
-└── vite.config.ts · tailwind.config.js · tsconfig.json
-```
-
----
-
-## Add your own tool (3 steps)
-
-1. Create `src/sidepanel/tools/MyTool.tsx` — default-export a component. It receives `ToolProps` (an optional
-   `initialInput` from context-menu selections; ignore it if unused). Use the `ui.tsx` kit for a consistent look.
-2. Need page data? Add a message type in `src/shared/messages.ts`, handle it in `src/content/index.ts`, and
-   call it with `askPage(...)`.
-3. Register it in `src/sidepanel/registry.ts`:
-
-```ts
-import MyTool from "./tools/MyTool";
-// …add to the TOOLS array:
-{ id: "my-tool", name: "My Tool", icon: "✨", category: "Encode & Generate", Component: MyTool },
-```
-
-The home grid, search, settings "default tool", and (optionally) a context-menu entry all pick it up. To also
-route selected text into it, add a row to `MENU` in `src/background/index.ts`.
-
----
-
-## Permissions & why (docs §8)
-
-| Permission | Used by |
-|------------|---------|
-| `sidePanel` | the whole UI |
-| `storage` | clipboard history, settings, last/pending tool |
-| `cookies` + `host_permissions: <all_urls>` | Cookie Viewer, screenshot capture |
-| `scripting`, `activeTab`, `tabs` | reaching / capturing the active tab |
-| `contextMenus` | right-click "send selection to a tool" |
-| content script on `<all_urls>` | page inspection + clipboard capture |
-
-`<all_urls>` is **broad** — fine for a personal dev tool; before publishing, narrow it or switch page tools
-to on-demand `activeTab` injection. See [reference §8](../readme.md#8-security-permissions-and-csp).
-
----
-
-## Debugging (docs §1)
-
-- **Side panel / options**: right-click inside → **Inspect**.
-- **Background worker**: `chrome://extensions` → this extension → **"service worker"** (Inspect).
-- **Content script**: the page's own DevTools console (switch the context dropdown to this extension).
-- A page tool says *"couldn't reach the page"* → reload that tab after (re)loading the extension. Page tools
-  don't work on `chrome://`, the Web Store, or `about:` pages.
-
----
-
-## Toward test & deployment
-
-- **Cross-browser (docs §9):** swap `chrome.*`→`browser.*` via `webextension-polyfill`, add a
-  `background.scripts` fallback + `browser_specific_settings.gecko.id`, and `sidePanel`→`sidebar_action` for
-  Firefox.
-- **Publish (docs §12):** `npm run build`, zip the **contents** of `dist/`, bump `version`, upload to the
-  Chrome Web Store ($5 one-time). Audit permissions against actual use first.
-- **Suggested next tests:** load unpacked → exercise each tool on a content-rich site (e.g. a docs page),
-  verify the element picker, storage edit/delete, IndexedDB browse, cookie delete, screenshot download, and
-  the right-click → tool routing.
-
-## Scripts
-
-| Command | Does |
-|---------|------|
-| `npm run dev` | dev build + watch + HMR → `dist/` |
-| `npm run build` | typecheck + production build → `dist/` |
-| `npm run typecheck` | `tsc --noEmit` only |
-| `npm run icons` | regenerate placeholder PNG icons |
+Built by Md. Zonaet Hossain Munna — [LinkedIn](https://www.linkedin.com/in/md-zonaet-hossain-munna-22b909216/)
